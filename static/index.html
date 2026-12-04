@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A股市场温度计</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #f5f6f8; color: #1a1a2e; padding: 16px; }
+  .wrap { max-width: 1080px; margin: 0 auto; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 14px; }
+  h1 { font-size: 22px; color: #c0392b; }
+  .sub { color: #666; font-size: 13px; }
+  select { padding: 6px 10px; border: 1px solid #ddd; border-radius: 8px; font-size: 14px; background: #fff; }
+  button { padding: 7px 16px; border: 0; border-radius: 8px; background: #c0392b; color: #fff; font-size: 14px; cursor: pointer; }
+  .cards { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin-bottom: 14px; }
+  .card { background: #fff; border-radius: 12px; padding: 14px; text-align: center; box-shadow: 0 1px 3px rgba(0,0,0,.06); }
+  .card .num { font-size: 24px; font-weight: 700; }
+  .card .lab { font-size: 12px; color: #888; margin-top: 4px; }
+  .card .day { font-size: 11px; color: #bbb; margin-top: 2px; }
+  section { background: #fff; border-radius: 12px; padding: 16px; margin-bottom: 14px; box-shadow: 0 1px 3px rgba(0,0,0,.06); }
+  h2 { font-size: 16px; margin-bottom: 12px; color: #c0392b; }
+  .legend { display: flex; gap: 18px; font-size: 13px; color: #444; margin-bottom: 8px; flex-wrap: wrap; }
+  .legend .sw { display: inline-block; width: 18px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
+  .legend .note { color: #999; font-size: 12px; }
+  svg text { font-size: 11px; fill: #999; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { padding: 7px 8px; text-align: right; border-bottom: 1px solid #f0f0f0; white-space: nowrap; }
+  th { color: #888; font-weight: 500; }
+  td.l, th.l { text-align: left; }
+  .up { color: #c0392b; font-weight: 600; }
+  .down { color: #27ae60; font-weight: 600; }
+  .tbl-wrap { overflow-x: auto; }
+  footer { color: #999; font-size: 12px; text-align: center; padding: 8px 0 20px; line-height: 1.7; }
+  .err { background: #fff3f3; color: #c0392b; border-radius: 10px; padding: 14px; display: none; margin-bottom: 12px; }
+  @media (max-width: 720px) { .cards { grid-template-columns: repeat(3, 1fr); } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>🌡️ A股市场温度计</h1>
+    <select id="days">
+      <option value="10">近 10 个交易日</option>
+      <option value="20" selected>近 20 个交易日</option>
+      <option value="30">近 30 个交易日</option>
+      <option value="60">近 60 个交易日</option>
+    </select>
+    <button id="go">查看</button>
+    <span class="sub" id="fetched"></span>
+  </header>
+
+  <div class="err" id="err"></div>
+
+  <div class="cards">
+    <div class="card"><div class="num" style="color:#c0392b" id="s-zt">–</div><div class="lab">涨停家数</div><div class="day" id="s-day"></div></div>
+    <div class="card"><div class="num" style="color:#27ae60" id="s-dt">–</div><div class="lab">跌停家数</div><div class="day"></div></div>
+    <div class="card"><div class="num" style="color:#e67e22" id="s-rate">–</div><div class="lab">炸板率</div><div class="day"></div></div>
+    <div class="card"><div class="num" style="color:#c0392b" id="s-max">–</div><div class="lab">最高连板</div><div class="day"></div></div>
+    <div class="card"><div class="num" id="s-amt">–</div><div class="lab">两市成交额</div><div class="day"></div></div>
+    <div class="card"><div class="num" id="s-sh">–</div><div class="lab">上证涨跌</div><div class="day"></div></div>
+  </div>
+
+  <section>
+    <h2>情绪走势</h2>
+    <div class="legend">
+      <span><span class="sw" style="background:#c0392b"></span>涨停家数（左轴）</span>
+      <span><span class="sw" style="background:#e67e22"></span>炸板率 %（右轴）</span>
+      <span class="note">鼠标悬停在圆点上看当日数值</span>
+    </div>
+    <div id="chart"></div>
+  </section>
+
+  <section><h2>每日明细（最新在前）</h2><div class="tbl-wrap"><table id="tbl"></table></div></section>
+
+  <footer>
+    数据来源：东方财富涨停池 / 炸板池 / 跌停池与指数日 K 公开接口。<br>
+    本工具仅作盘后复盘与数据整理，<b>不构成任何投资建议</b>。股市有风险，入市需谨慎。
+  </footer>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const dash = v => (v === null || v === undefined) ? '-' : v;
+
+function drawChart(days) {
+  const W = 1020, H = 280, PL = 44, PR = 44, PT = 14, PB = 26;
+  const iw = W - PL - PR, ih = H - PT - PB;
+  const zt = days.map(d => d.zt), rate = days.map(d => d.zb_rate);
+  const maxZt = Math.max(1, ...zt.filter(v => v !== null));
+  const maxRate = Math.max(1, ...rate.filter(v => v !== null));
+  const X = i => days.length === 1 ? PL + iw / 2 : PL + iw * i / (days.length - 1);
+  const Yz = v => PT + ih - ih * v / maxZt;
+  const Yr = v => PT + ih - ih * v / maxRate;
+  const line = (vals, Y) => vals.map((v, i) => v === null ? null : `${X(i).toFixed(1)},${Y(v).toFixed(1)}`)
+    .filter(Boolean).join(' ');
+  const dots = (vals, Y, color, fmt) => days.map((d, i) => vals[i] === null ? '' :
+    `<circle cx="${X(i)}" cy="${Y(vals[i])}" r="3.5" fill="${color}"><title>${d.date} ${fmt(vals[i])}</title></circle>`).join('');
+  const grid = [0, 0.5, 1].map(f => {
+    const y = PT + ih - ih * f;
+    return `<line x1="${PL}" y1="${y}" x2="${W - PR}" y2="${y}" stroke="#f0f0f0"/>` +
+      `<text x="${PL - 6}" y="${y + 4}" text-anchor="end">${Math.round(maxZt * f)}</text>` +
+      `<text x="${W - PR + 6}" y="${y + 4}">${Math.round(maxRate * f)}%</text>`;
+  }).join('');
+  const xlab = days.map((d, i) => (i === 0 || i === days.length - 1 || i % Math.ceil(days.length / 6) === 0)
+    ? `<text x="${X(i)}" y="${H - 6}" text-anchor="middle">${d.date.slice(5)}</text>` : '').join('');
+  $('chart').innerHTML =
+    `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto" role="img">` + grid +
+    `<polyline points="${line(zt, Yz)}" fill="none" stroke="#c0392b" stroke-width="2"/>` +
+    `<polyline points="${line(rate, Yr)}" fill="none" stroke="#e67e22" stroke-width="2"/>` +
+    dots(zt, Yz, '#c0392b', v => '涨停 ' + v + ' 家') +
+    dots(rate, Yr, '#e67e22', v => '炸板率 ' + v + '%') + xlab + `</svg>`;
+}
+
+async function load() {
+  const days = $('days').value;
+  $('err').style.display = 'none';
+  $('fetched').textContent = '加载中…（历史逐日拉取，稍等）';
+  let d;
+  try {
+    const r = await fetch('/api/temp?days=' + days);
+    d = await r.json();
+    if (d.error) throw new Error(d.error);
+  } catch (e) {
+    $('fetched').textContent = '';
+    $('err').textContent = '加载失败：' + e.message;
+    $('err').style.display = 'block';
+    return;
+  }
+  $('fetched').textContent = '数据时间 ' + d.fetched_at;
+  const rows = d.days;
+  const last = rows[rows.length - 1];
+  if (last) {
+    $('s-day').textContent = last.date;
+    $('s-zt').textContent = dash(last.zt);
+    $('s-dt').textContent = dash(last.dt);
+    $('s-rate').textContent = last.zb_rate === null ? '-' : last.zb_rate + '%';
+    $('s-max').textContent = last.max_lbc === null ? '-' : last.max_lbc + ' 板';
+    $('s-amt').textContent = last.amount_yi === null ? '-' : last.amount_yi.toLocaleString() + ' 亿';
+    const sh = $('s-sh');
+    sh.textContent = last.sh_pct === null ? '-' : (last.sh_pct >= 0 ? '+' : '') + last.sh_pct + '%';
+    sh.style.color = last.sh_pct >= 0 ? '#c0392b' : '#27ae60';
+  }
+  drawChart(rows);
+  $('tbl').innerHTML = `<tr><th class="l">日期</th><th>涨停</th><th>炸板</th><th>跌停</th><th>炸板率</th><th>最高连板</th><th>两市成交额</th><th>上证涨跌</th></tr>` +
+    [...rows].reverse().map(d => `<tr><td class="l">${d.date}</td><td>${dash(d.zt)}</td><td>${dash(d.zb)}</td><td>${dash(d.dt)}</td>` +
+      `<td>${d.zb_rate === null ? '-' : d.zb_rate + '%'}</td><td>${d.max_lbc === null ? '-' : d.max_lbc + ' 板'}</td>` +
+      `<td>${d.amount_yi === null ? '-' : d.amount_yi.toLocaleString() + ' 亿'}</td>` +
+      `<td class="${d.sh_pct >= 0 ? 'up' : 'down'}">${d.sh_pct === null ? '-' : (d.sh_pct >= 0 ? '+' : '') + d.sh_pct + '%'}</td></tr>`).join('');
+}
+$('go').onclick = load;
+load();
+</script>
+</body>
+</html>
